@@ -610,25 +610,29 @@ export default function Dashboard(): React.JSX.Element {
       )}
 
       <div className="stat-grid">
-        <div className="stat-card">
-          <div className="label">Income this month</div>
-          <div className="value income">₹{monthIncome.toLocaleString()}</div>
-        </div>
+        {role === 'admin' && (
+          <div className="stat-card">
+            <div className="label">Income this month</div>
+            <div className="value income">₹{monthIncome.toLocaleString()}</div>
+          </div>
+        )}
         <div className="stat-card">
           <div className="label">Expense this month</div>
           <div className="value expense">₹{monthExpense.toLocaleString()}</div>
         </div>
-        <div className="stat-card">
-          <div className="label">Net this month</div>
-          <div className="value">
-            ₹{(monthIncome - monthExpenseExcludingRent - buildingRentForMonth).toLocaleString()}
+        {role === 'admin' && (
+          <div className="stat-card">
+            <div className="label">Net this month</div>
+            <div className="value">
+              ₹{(monthIncome - monthExpenseExcludingRent - buildingRentForMonth).toLocaleString()}
+            </div>
+            {buildingRentForMonth > 0 && (
+              <span className="hint">
+                Includes ₹{buildingRentForMonth.toLocaleString()} building rent
+              </span>
+            )}
           </div>
-          {buildingRentForMonth > 0 && (
-            <span className="hint">
-              Includes ₹{buildingRentForMonth.toLocaleString()} building rent
-            </span>
-          )}
-        </div>
+        )}
         <div className="stat-card">
           <div className="label">Expenses excl. Rent this month</div>
           <div

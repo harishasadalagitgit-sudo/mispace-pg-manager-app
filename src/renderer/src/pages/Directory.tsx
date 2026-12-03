@@ -957,7 +957,7 @@ export default function Directory(): React.JSX.Element {
             {recalculating ? 'Recalculating…' : 'Recalculate balances'}
           </button>
         )}
-        {tab === 'residents' && (
+        {tab === 'residents' && role === 'admin' && (
           <button
             className="btn btn-secondary"
             onClick={() => setShowEstimatedIncome(!showEstimatedIncome)}

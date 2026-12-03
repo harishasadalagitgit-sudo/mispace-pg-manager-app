@@ -4,6 +4,7 @@ import { useCollection } from '../hooks/useCollection'
 import { WebsiteExpense, WebsiteIncomingPayment } from '../lib/types'
 import { toCSV } from '../lib/csv'
 import { showToast } from '../lib/toast'
+import { useAuth } from '../lib/auth'
 
 // Desktop expense entries preserve their fine-grained category (e.g. "Curd",
 // "Rice bags") in the website record's notes as "Category: X — remarks",
@@ -65,6 +66,7 @@ type ReportType = 'expense' | 'income'
 type ReportMode = 'month' | 'custom'
 
 export default function Reports(): React.JSX.Element {
+  const { role } = useAuth()
   const { data: expenses, loading: expensesLoading } = useCollection<WebsiteExpense>('expenses')
   const { data: incomingPayments, loading: incomeLoading } =
     useCollection<WebsiteIncomingPayment>('incomingPayments')
@@ -79,9 +81,7 @@ export default function Reports(): React.JSX.Element {
   // Kept separate per report type so switching types doesn't carry over
   // an unrelated exclusion (e.g. "Repairs" excluded on Expense shouldn't
   // affect Income at all, but the sets are also just semantically distinct).
-  const [excludedExpenseCategories, setExcludedExpenseCategories] = useState<Set<string>>(
-    new Set()
-  )
+  const [excludedExpenseCategories, setExcludedExpenseCategories] = useState<Set<string>>(new Set())
   const [excludedIncomeCategories, setExcludedIncomeCategories] = useState<Set<string>>(new Set())
   const [search, setSearch] = useState('')
   const [groupByDate, setGroupByDate] = useState(true)
@@ -131,10 +131,7 @@ export default function Reports(): React.JSX.Element {
       if (excludedExpenseCategories.has(expenseCategory(e))) return false
       if (fromDate && e.dateOfPayment < fromDate) return false
       if (toDate && e.dateOfPayment > toDate) return false
-      if (
-        q &&
-        !`${e.title} ${e.recipient} ${e.paidBy} ${e.notes || ''}`.toLowerCase().includes(q)
-      )
+      if (q && !`${e.title} ${e.recipient} ${e.paidBy} ${e.notes || ''}`.toLowerCase().includes(q))
         return false
       return true
     })
@@ -246,7 +243,16 @@ export default function Reports(): React.JSX.Element {
       paidBy: e.paidBy,
       notes: e.notes || ''
     }))
-    const csv = toCSV(rows, ['date', 'type', 'title', 'recipient', 'amount', 'mode', 'paidBy', 'notes'])
+    const csv = toCSV(rows, [
+      'date',
+      'type',
+      'title',
+      'recipient',
+      'amount',
+      'mode',
+      'paidBy',
+      'notes'
+    ])
     const result = await window.api.exportCSV(csv, `expense-report-${fromDate}-to-${toDate}.csv`)
     if (result.ok) showToast(`Saved to ${result.path}`)
   }
@@ -291,12 +297,16 @@ export default function Reports(): React.JSX.Element {
         <button className="btn btn-secondary" onClick={exportExpensesCSV}>
           Export Expenses (CSV)
         </button>
-        <button className="btn btn-secondary" onClick={exportIncomeCSV}>
-          Export Income (CSV)
-        </button>
-        <button className="btn btn-primary" onClick={exportXlsx}>
-          Export Both (XLSX)
-        </button>
+        {role === 'admin' && (
+          <>
+            <button className="btn btn-secondary" onClick={exportIncomeCSV}>
+              Export Income (CSV)
+            </button>
+            <button className="btn btn-primary" onClick={exportXlsx}>
+              Export Both (XLSX)
+            </button>
+          </>
+        )}
       </div>
 
       <div className="filter-bar card">
@@ -314,14 +324,16 @@ export default function Reports(): React.JSX.Element {
               />
               Expense
             </label>
-            <label>
-              <input
-                type="radio"
-                checked={reportType === 'income'}
-                onChange={() => setReportType('income')}
-              />
-              Income
-            </label>
+            {role === 'admin' && (
+              <label>
+                <input
+                  type="radio"
+                  checked={reportType === 'income'}
+                  onChange={() => setReportType('income')}
+                />
+                Income
+              </label>
+            )}
           </div>
         </div>
 
@@ -333,11 +345,7 @@ export default function Reports(): React.JSX.Element {
               Month
             </label>
             <label>
-              <input
-                type="radio"
-                checked={mode === 'custom'}
-                onChange={() => setMode('custom')}
-              />
+              <input type="radio" checked={mode === 'custom'} onChange={() => setMode('custom')} />
               Custom range
             </label>
           </div>
@@ -352,7 +360,11 @@ export default function Reports(): React.JSX.Element {
           <>
             <div className="form-field">
               <label>From</label>
-              <input type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} />
+              <input
+                type="date"
+                value={customFrom}
+                onChange={(e) => setCustomFrom(e.target.value)}
+              />
             </div>
             <div className="form-field">
               <label>To</label>
@@ -360,7 +372,6 @@ export default function Reports(): React.JSX.Element {
             </div>
           </>
         )}
-
       </div>
 
       <div className="card">
@@ -430,7 +441,9 @@ export default function Reports(): React.JSX.Element {
                     }}
                   />
                 </div>
-                <div style={{ width: 130, fontSize: 13, color: 'var(--text-muted)', flexShrink: 0 }}>
+                <div
+                  style={{ width: 130, fontSize: 13, color: 'var(--text-muted)', flexShrink: 0 }}
+                >
                   ₹{row.amount.toLocaleString()} · {row.count} item{row.count === 1 ? '' : 's'}
                 </div>
               </div>
