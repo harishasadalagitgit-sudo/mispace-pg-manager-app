@@ -1,7 +1,8 @@
 import { app, shell, BrowserWindow, ipcMain, dialog } from 'electron'
 import { join } from 'path'
-import { writeFile } from 'fs/promises'
+import { writeFile, readFile } from 'fs/promises'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
+import { pdf as pdfParse } from 'pdf-parse'
 import icon from '../../resources/icon.png?asset'
 
 function createWindow(): void {
@@ -77,6 +78,27 @@ app.whenReady().then(() => {
       return { ok: true, path: filePath }
     }
   )
+
+  ipcMain.handle('import-binary', async () => {
+    const { filePaths, canceled } = await dialog.showOpenDialog({
+      properties: ['openFile'],
+      filters: [{ name: 'Excel Workbook', extensions: ['xlsx', 'xls', 'csv'] }]
+    })
+    if (canceled || !filePaths[0]) return { ok: false }
+    const buffer = await readFile(filePaths[0])
+    return { ok: true, path: filePaths[0], data: new Uint8Array(buffer) }
+  })
+
+  ipcMain.handle('import-pdf-statement', async () => {
+    const { filePaths, canceled } = await dialog.showOpenDialog({
+      properties: ['openFile'],
+      filters: [{ name: 'PDF Bank Statement', extensions: ['pdf'] }]
+    })
+    if (canceled || !filePaths[0]) return { ok: false }
+    const buffer = await readFile(filePaths[0])
+    const result = await pdfParse(buffer)
+    return { ok: true, path: filePaths[0], text: result.text }
+  })
 
   createWindow()
 

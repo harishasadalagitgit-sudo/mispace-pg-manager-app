@@ -10,13 +10,21 @@ import { showToast } from '../lib/toast'
 // even though they get bucketed into one of 7 coarse website expenseTypes.
 // Recover the original category for reporting when it's there; otherwise
 // fall back to the coarse expenseType (website-native entries).
+// Fine-grained desktop category names that are just a more specific name for
+// an existing coarse website expenseType bucket — merge them into that one
+// label instead of showing both as separate categories in reports.
+const CATEGORY_MERGE: Record<string, string> = {
+  Grocery: 'Grocery Bills',
+  'Grocery-Uday': 'Grocery Bills',
+  'Vegetable shop': 'Vegetables',
+  Salary: 'Employee Salaries'
+}
+
 function expenseCategory(e: WebsiteExpense): string {
   const match = e.notes?.match(/^Category:\s*([^—]+)/)
   if (!match) return e.expenseType
   const category = match[1].trim()
-  // "Grocery" is just the fine-grained name for the same "Grocery Bills"
-  // bucket — merge them into one label instead of showing both.
-  return category === 'Grocery' ? 'Grocery Bills' : category
+  return CATEGORY_MERGE[category] || category
 }
 
 // Advance/security-deposit income is stored as paymentType "Others" with a

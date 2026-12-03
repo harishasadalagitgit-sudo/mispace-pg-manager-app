@@ -14,6 +14,7 @@ import {
   WebsiteRoom
 } from '../lib/types'
 import { showToast } from '../lib/toast'
+import { NOT_ASSIGNED_BED, formatBedNum } from '../lib/bed'
 
 type Tab = 'income' | 'expense'
 type DateMode = 'all' | 'month' | 'custom'
@@ -49,6 +50,10 @@ interface UnifiedIncomeRow {
   enteredBy: string
   remarks: string
   deskRow?: IncomeRow
+  // False once the resident this income belongs to has been marked
+  // vacated — a Desktop row's activeness follows the live record it
+  // produced, since that's the one the active flag actually lives on.
+  active: boolean
 }
 
 interface UnifiedExpenseRow {
@@ -86,6 +91,7 @@ export default function Records(): React.JSX.Element {
 
   const [tab, setTab] = useState<Tab>('income')
   const [statusFilter, setStatusFilter] = useState<'all' | EntryStatus>('all')
+  const [vacatedFilter, setVacatedFilter] = useState<'all' | 'active' | 'vacated'>('all')
   const [dateMode, setDateMode] = useState<DateMode>('all')
   const [month, setMonth] = useState(currentMonthValue())
   const [customFrom, setCustomFrom] = useState('')
@@ -94,7 +100,8 @@ export default function Records(): React.JSX.Element {
   const [groupByDate, setGroupByDate] = useState(true)
 
   const fromDate = dateMode === 'month' ? `${month}-01` : dateMode === 'custom' ? customFrom : ''
-  const toDate = dateMode === 'month' ? lastDayOfMonth(month) : dateMode === 'custom' ? customTo : ''
+  const toDate =
+    dateMode === 'month' ? lastDayOfMonth(month) : dateMode === 'custom' ? customTo : ''
 
   const [editingIncome, setEditingIncome] = useState<IncomeRow | null>(null)
   const [editingExpense, setEditingExpense] = useState<ExpenseRow | null>(null)
@@ -111,13 +118,15 @@ export default function Records(): React.JSX.Element {
     [expenseEntries]
   )
 
+  const liveIncomeById = useMemo(() => new Map(liveIncome.map((p) => [p.id, p])), [liveIncome])
+
   const unifiedIncome: UnifiedIncomeRow[] = useMemo(() => {
     const fromDesk: UnifiedIncomeRow[] = incomeEntries.map((e) => ({
       id: e.id!,
       source: 'Desktop',
       date: e.date,
       amount: e.amount,
-      roomBed: `${e.roomNum}/${e.bedNum}`,
+      roomBed: `${e.roomNum} / ${formatBedNum(e.bedNum)}`,
       rentMonth: e.rentMonth,
       mode: e.paymentMode,
       paidTo: e.paidTo,
@@ -125,7 +134,10 @@ export default function Records(): React.JSX.Element {
       status: e.status,
       enteredBy: e.enteredBy,
       remarks: e.remarks || '',
-      deskRow: e as IncomeRow
+      deskRow: e as IncomeRow,
+      active: e.linkedIncomingPaymentId
+        ? liveIncomeById.get(e.linkedIncomingPaymentId)?.active !== false
+        : true
     }))
     const fromWebsite: UnifiedIncomeRow[] = liveIncome
       .filter((p) => !linkedIncomeIds.has(p.id))
@@ -134,17 +146,18 @@ export default function Records(): React.JSX.Element {
         source: 'Website',
         date: p.paymentDate,
         amount: p.amount,
-        roomBed: p.bedNum ? `${p.roomNum}/${p.bedNum}` : p.roomNum || '—',
+        roomBed: p.bedNum != null ? `${p.roomNum} / ${formatBedNum(p.bedNum)}` : p.roomNum || '—',
         rentMonth: '—',
         mode: p.paidInCash ? 'Cash' : 'Online',
         paidTo: p.payee || '',
         paidBy: p.residentName || '',
         status: 'approved',
         enteredBy: '—',
-        remarks: p.notes || ''
+        remarks: p.notes || '',
+        active: p.active !== false
       }))
     return [...fromDesk, ...fromWebsite].sort((a, b) => (a.date < b.date ? 1 : -1))
-  }, [incomeEntries, liveIncome, linkedIncomeIds])
+  }, [incomeEntries, liveIncome, linkedIncomeIds, liveIncomeById])
 
   const unifiedExpense: UnifiedExpenseRow[] = useMemo(() => {
     const fromDesk: UnifiedExpenseRow[] = expenseEntries.map((e) => ({
@@ -190,9 +203,11 @@ export default function Records(): React.JSX.Element {
     () =>
       unifiedIncome.filter((e) => {
         if (statusFilter !== 'all' && e.status !== statusFilter) return false
+        if (vacatedFilter === 'active' && !e.active) return false
+        if (vacatedFilter === 'vacated' && e.active) return false
         return matchesCommonFilters(e.date, `${e.paidTo} ${e.paidBy} ${e.remarks} ${e.roomBed}`)
       }),
-    [unifiedIncome, statusFilter, fromDate, toDate, search]
+    [unifiedIncome, statusFilter, vacatedFilter, fromDate, toDate, search]
   )
 
   const filteredExpense = useMemo(
@@ -257,11 +272,28 @@ export default function Records(): React.JSX.Element {
             <option value="rejected">Rejected</option>
           </select>
         </div>
+        {tab === 'income' && (
+          <div className="form-field">
+            <label>Vacated residents</label>
+            <select
+              value={vacatedFilter}
+              onChange={(e) => setVacatedFilter(e.target.value as never)}
+            >
+              <option value="all">Include</option>
+              <option value="active">Exclude</option>
+              <option value="vacated">Only vacated</option>
+            </select>
+          </div>
+        )}
         <div className="form-field">
           <label>Date range</label>
           <div className="radio-row" style={{ height: 38, alignItems: 'center' }}>
             <label>
-              <input type="radio" checked={dateMode === 'all'} onChange={() => setDateMode('all')} />
+              <input
+                type="radio"
+                checked={dateMode === 'all'}
+                onChange={() => setDateMode('all')}
+              />
               All
             </label>
             <label>
@@ -294,7 +326,11 @@ export default function Records(): React.JSX.Element {
           <>
             <div className="form-field">
               <label>From</label>
-              <input type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} />
+              <input
+                type="date"
+                value={customFrom}
+                onChange={(e) => setCustomFrom(e.target.value)}
+              />
             </div>
             <div className="form-field">
               <label>To</label>
@@ -369,6 +405,7 @@ export default function Records(): React.JSX.Element {
                   setEditingIncome({ ...editingIncome, bedNum: Number(e.target.value) })
                 }
               >
+                <option value={NOT_ASSIGNED_BED}>Not assigned yet (booking)</option>
                 {Array.from({ length: editingRoom?.capacity || 1 }, (_, i) => i + 1).map((b) => (
                   <option key={b} value={b}>
                     Bed {b}
@@ -611,7 +648,8 @@ export default function Records(): React.JSX.Element {
                         >
                           <span>{date}</span>
                           <span>
-                            {rows.length} record{rows.length === 1 ? '' : 's'} · ₹{subtotal.toLocaleString()}
+                            {rows.length} record{rows.length === 1 ? '' : 's'} · ₹
+                            {subtotal.toLocaleString()}
                           </span>
                         </div>
                         <table>
@@ -724,7 +762,8 @@ export default function Records(): React.JSX.Element {
                       >
                         <span>{date}</span>
                         <span>
-                          {rows.length} record{rows.length === 1 ? '' : 's'} · ₹{subtotal.toLocaleString()}
+                          {rows.length} record{rows.length === 1 ? '' : 's'} · ₹
+                          {subtotal.toLocaleString()}
                         </span>
                       </div>
                       <table>

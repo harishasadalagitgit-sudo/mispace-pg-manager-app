@@ -2,9 +2,20 @@ import { FormEvent, useMemo, useState } from 'react'
 import { addDoc, collection, deleteDoc, doc, updateDoc } from 'firebase/firestore'
 import { db } from '../lib/firebase'
 import { useCollection } from '../hooks/useCollection'
-import { EditableEmployeeFields, EmployeeRole, EmploymentType, WebsiteEmployee } from '../lib/types'
+import {
+  EditableEmployeeFields,
+  EmployeeRole,
+  EmploymentType,
+  WebsiteEmployee,
+  WebsiteExpense
+} from '../lib/types'
 import { showToast } from '../lib/toast'
 import { useAuth } from '../lib/auth'
+import {
+  advancePaidInCycle,
+  cumulativeOutstandingPayment,
+  employeeSalaryCycles
+} from '../lib/employeeCycles'
 
 const ROLES: EmployeeRole[] = ['Cook', 'Cleaner', 'Security Guard', 'Manager', 'Other']
 const EMPLOYMENT_TYPES: EmploymentType[] = ['Permanent', 'Temporary']
@@ -33,6 +44,7 @@ function todayISODate(): string {
 export default function UpdateEmployees(): React.JSX.Element {
   const { role } = useAuth()
   const { data: employees } = useCollection<WebsiteEmployee>('employees')
+  const { data: expenses } = useCollection<WebsiteExpense>('expenses')
 
   const [search, setSearch] = useState('')
   const [isOpen, setIsOpen] = useState(false)
@@ -52,6 +64,19 @@ export default function UpdateEmployees(): React.JSX.Element {
       )
       .sort((a, b) => a.name.localeCompare(b.name))
   }, [employees, search])
+
+  // Only Salary-category expenses count toward advance paid in a cycle.
+  const salaryExpenses = useMemo(
+    () => expenses.filter((e) => e.expenseType === 'Employee Salaries'),
+    [expenses]
+  )
+  const employeeCyclesById = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof employeeSalaryCycles>>()
+    for (const e of employees) {
+      map.set(e.id, e.joiningDate ? employeeSalaryCycles(e.joiningDate) : [])
+    }
+    return map
+  }, [employees])
 
   function openAdd(): void {
     setEditingId(null)
@@ -169,7 +194,11 @@ export default function UpdateEmployees(): React.JSX.Element {
           <div className="form-grid">
             <div className="form-field">
               <label>Name</label>
-              <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
+              <input
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                required
+              />
             </div>
             <div className="form-field">
               <label>Mobile number</label>
@@ -182,7 +211,10 @@ export default function UpdateEmployees(): React.JSX.Element {
 
             <div className="form-field">
               <label>Role</label>
-              <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as EmployeeRole })}>
+              <select
+                value={form.role}
+                onChange={(e) => setForm({ ...form, role: e.target.value as EmployeeRole })}
+              >
                 {ROLES.map((r) => (
                   <option key={r} value={r}>
                     {r}
@@ -194,7 +226,9 @@ export default function UpdateEmployees(): React.JSX.Element {
               <label>Employment type</label>
               <select
                 value={form.employmentType}
-                onChange={(e) => setForm({ ...form, employmentType: e.target.value as EmploymentType })}
+                onChange={(e) =>
+                  setForm({ ...form, employmentType: e.target.value as EmploymentType })
+                }
               >
                 {EMPLOYMENT_TYPES.map((t) => (
                   <option key={t} value={t}>
@@ -233,7 +267,9 @@ export default function UpdateEmployees(): React.JSX.Element {
               <label>Status</label>
               <select
                 value={form.status}
-                onChange={(e) => setForm({ ...form, status: e.target.value as 'active' | 'inactive' })}
+                onChange={(e) =>
+                  setForm({ ...form, status: e.target.value as 'active' | 'inactive' })
+                }
               >
                 <option value="active">Active</option>
                 <option value="inactive">Inactive</option>
@@ -289,35 +325,50 @@ export default function UpdateEmployees(): React.JSX.Element {
                 <th>Type</th>
                 <th>Mobile</th>
                 <th>Salary</th>
-                <th>Advance (this month)</th>
+                <th>Advance paid (current cycle)</th>
+                <th>Outstanding payment</th>
                 <th>Status</th>
                 <th></th>
               </tr>
             </thead>
             <tbody>
-              {filtered.map((e) => (
-                <tr key={e.id} style={{ opacity: e.status === 'inactive' ? 0.55 : 1 }}>
-                  <td>{e.name}</td>
-                  <td>{e.role}</td>
-                  <td>{e.employmentType}</td>
-                  <td>{e.mobileNumber || '—'}</td>
-                  <td>{e.salary ? `₹${e.salary}` : '—'}</td>
-                  <td>{e.advanceAmount ? `₹${e.advanceAmount}` : '—'}</td>
-                  <td>{e.status}</td>
-                  <td>
-                    {role === 'admin' && (
-                      <>
-                        <button className="btn btn-secondary btn-sm" onClick={() => openEdit(e)}>
-                          Edit
-                        </button>{' '}
-                        <button className="btn btn-danger btn-sm" onClick={() => handleDelete(e)}>
-                          Remove
-                        </button>
-                      </>
-                    )}
-                  </td>
-                </tr>
-              ))}
+              {filtered.map((e) => {
+                const cycles = employeeCyclesById.get(e.id) || []
+                const currentCycle = cycles[cycles.length - 1]
+                const advancePaid = currentCycle
+                  ? advancePaidInCycle(e.name, currentCycle, salaryExpenses)
+                  : 0
+                const outstanding = cumulativeOutstandingPayment(
+                  e.name,
+                  e.salary || 0,
+                  cycles,
+                  salaryExpenses
+                )
+                return (
+                  <tr key={e.id} style={{ opacity: e.status === 'inactive' ? 0.55 : 1 }}>
+                    <td>{e.name}</td>
+                    <td>{e.role}</td>
+                    <td>{e.employmentType}</td>
+                    <td>{e.mobileNumber || '—'}</td>
+                    <td>{e.salary ? `₹${e.salary}` : '—'}</td>
+                    <td>{advancePaid ? `₹${advancePaid.toLocaleString()}` : '—'}</td>
+                    <td>{outstanding ? `₹${outstanding.toLocaleString()}` : '—'}</td>
+                    <td>{e.status}</td>
+                    <td>
+                      {role === 'admin' && (
+                        <>
+                          <button className="btn btn-secondary btn-sm" onClick={() => openEdit(e)}>
+                            Edit
+                          </button>{' '}
+                          <button className="btn btn-danger btn-sm" onClick={() => handleDelete(e)}>
+                            Remove
+                          </button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         )}

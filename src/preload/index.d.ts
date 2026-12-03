@@ -6,6 +6,8 @@ export interface DesktopApi {
     data: Uint8Array,
     defaultFileName: string
   ) => Promise<{ ok: boolean; path?: string }>
+  importBinary: () => Promise<{ ok: boolean; path?: string; data?: Uint8Array }>
+  importPdfStatement: () => Promise<{ ok: boolean; path?: string; text?: string }>
 }
 
 declare global {

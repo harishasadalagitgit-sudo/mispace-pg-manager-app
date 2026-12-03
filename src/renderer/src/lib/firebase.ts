@@ -1,5 +1,9 @@
 import { initializeApp } from 'firebase/app'
-import { initializeFirestore, persistentLocalCache, persistentSingleTabManager } from 'firebase/firestore'
+import {
+  initializeFirestore,
+  persistentLocalCache,
+  persistentSingleTabManager
+} from 'firebase/firestore'
 
 // Same Firebase project as the MiSpace PG website
 // (https://github.com/harishasadalagitgit-sudo/paying-guest-manager-2026)
@@ -19,5 +23,6 @@ const app = initializeApp(firebaseConfig)
 // write is queued on disk (survives an app restart, not just an in-memory
 // queue) and Firestore automatically retries it once connectivity returns.
 export const db = initializeFirestore(app, {
-  localCache: persistentLocalCache({ tabManager: persistentSingleTabManager({}) })
+  localCache: persistentLocalCache({ tabManager: persistentSingleTabManager({}) }),
+  ignoreUndefinedProperties: true
 })

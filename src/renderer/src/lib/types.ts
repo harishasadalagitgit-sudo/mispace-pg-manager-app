@@ -8,6 +8,7 @@ export interface WebsiteRoom {
   capacity: number
   occupiedCount: number
   status: 'vacant' | 'partially-occupied' | 'fully-occupied'
+  isAc?: boolean
 }
 
 export interface WebsiteResident {
@@ -27,6 +28,13 @@ export interface WebsiteResident {
   parentsInformation?: string
   emergencyContact?: string
   specialNotes?: string
+  isVacating?: boolean
+  expectedVacateDate?: string
+  // Manually-entered snapshot of what this resident owed as of Sept 30,
+  // 2026 — the fixed starting point for the Oct-1-onward running-balance
+  // model (see calculateOutstandingBalance in rentCalc.ts). Not computed
+  // from payment history; admin fills this in by hand per resident.
+  preOctoberOutstandingBalance?: number
 }
 
 // Fields the desktop app can create/edit for a resident. Deliberately excludes
@@ -48,6 +56,7 @@ export interface EditableResidentFields {
   parentsInformation: string
   emergencyContact: string
   specialNotes: string
+  preOctoberOutstandingBalance: number
 }
 
 // Snapshot of a resident's record, kept for history when they move out.
@@ -183,10 +192,7 @@ export interface WebsiteExpense {
 }
 
 export type WebsiteIncomingPaymentType =
-  | 'Hostel Resident Monthly'
-  | 'Hotel Payment'
-  | 'Temporary Accommodation Payment'
-  | 'Others'
+  'Hostel Resident Monthly' | 'Hotel Payment' | 'Temporary Accommodation Payment' | 'Others'
 
 export interface WebsiteIncomingPayment {
   title: string
@@ -202,6 +208,10 @@ export interface WebsiteIncomingPayment {
   amount: number
   balancePending: number
   notes?: string
+  // False once the resident this payment belongs to has been marked
+  // vacated — excluded from rent calculations from then on. Missing on
+  // older records means active (treated as `!== false`, not `=== true`).
+  active?: boolean
 }
 
 // ── Desktop-only staging collections ────────────────────────────────────────
@@ -233,6 +243,24 @@ export interface DeskIncomeEntry {
   linkedIncomingPaymentId?: string
 }
 
+// Audit log only — written by Approvals.tsx's "Auto Approve" bank-statement
+// check whenever a pending income entry's amount + payer name/reference is
+// found in an uploaded PDF statement. Never drives an actual approval; the
+// admin still reviews and clicks Approve themselves.
+export interface AutoApprovalMatch {
+  id?: string
+  deskIncomeEntryId: string
+  amount: number
+  roomNum: string
+  bedNum: number
+  paidBy: string
+  date: string // YYYY-MM-DD, the entry's own payment date
+  evidenceLine: string // the matching line found in the bank statement text
+  statementFilePath: string
+  checkedBy: string
+  checkedAt: string // ISO timestamp
+}
+
 export const EXPENSE_CATEGORIES = [
   'Grocery',
   'Vegetable shop',
@@ -241,7 +269,6 @@ export const EXPENSE_CATEGORIES = [
   'Gas bill',
   'Electric bill',
   'Internet bill',
-  'Grocery-Uday',
   'Rice bags',
   'Rent',
   'Chapathis',

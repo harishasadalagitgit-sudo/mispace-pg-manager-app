@@ -7,7 +7,7 @@ import { getCurrentUserName, setCurrentUserName } from '../lib/session'
 import { showToast } from '../lib/toast'
 import { useCollection } from '../hooks/useCollection'
 import { AppSettings, WebsiteRoom } from '../lib/types'
-import { exportFullBackup } from '../lib/xlsxExport'
+import { exportFullBackup, exportIncomeByRoom } from '../lib/xlsxExport'
 import RequireAdmin from '../components/RequireAdmin'
 import { Link } from 'react-router-dom'
 
@@ -35,7 +35,11 @@ export default function Settings(): React.JSX.Element {
       return
     }
     try {
-      await setDoc(doc(db, 'appSettings', 'dashboard'), { expenseAlertThreshold: value }, { merge: true })
+      await setDoc(
+        doc(db, 'appSettings', 'dashboard'),
+        { expenseAlertThreshold: value },
+        { merge: true }
+      )
       showToast('Expense alert threshold updated')
     } catch (err) {
       console.error(err)
@@ -45,6 +49,7 @@ export default function Settings(): React.JSX.Element {
 
   const [name, setName] = useState(getCurrentUserName())
   const [exporting, setExporting] = useState(false)
+  const [exportingIncome, setExportingIncome] = useState(false)
 
   const [adminPw1, setAdminPw1] = useState('')
   const [adminPw2, setAdminPw2] = useState('')
@@ -105,6 +110,19 @@ export default function Settings(): React.JSX.Element {
       showToast('Export failed: ' + (err as Error).message, 'error')
     } finally {
       setExporting(false)
+    }
+  }
+
+  async function handleExportIncomeByRoom(): Promise<void> {
+    setExportingIncome(true)
+    try {
+      const result = await exportIncomeByRoom()
+      if (result.ok) showToast(`Saved to ${result.path}`)
+    } catch (err) {
+      console.error(err)
+      showToast('Export failed: ' + (err as Error).message, 'error')
+    } finally {
+      setExportingIncome(false)
     }
   }
 
@@ -201,10 +219,29 @@ export default function Settings(): React.JSX.Element {
         </button>
       </div>
 
+      <div className="card">
+        <div className="page-header" style={{ marginBottom: 12 }}>
+          <h1 style={{ fontSize: 16 }}>Income by room (Excel)</h1>
+          <p>
+            Every income record, grouped by room and sorted by date within each room. Includes a
+            VacatedResidentIncome column (1 = belongs to a vacated resident, 0 = live resident).
+          </p>
+        </div>
+        <button
+          className="btn btn-primary"
+          onClick={handleExportIncomeByRoom}
+          disabled={exportingIncome}
+        >
+          {exportingIncome ? 'Exporting…' : 'Export income by room'}
+        </button>
+      </div>
+
       <form className="card" onSubmit={saveExpenseAlertThreshold}>
         <div className="page-header" style={{ marginBottom: 12 }}>
           <h1 style={{ fontSize: 16 }}>Expense alert threshold</h1>
-          <p>Dashboard shows a warning once this month's expenses (excluding Rent) cross this amount.</p>
+          <p>
+            Dashboard shows a warning once this month's expenses (excluding Rent) cross this amount.
+          </p>
         </div>
         <div className="form-field">
           <label>Alert when expenses exceed (₹)</label>

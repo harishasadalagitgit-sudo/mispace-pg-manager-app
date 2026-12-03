@@ -6,6 +6,7 @@ import {
   WebsiteExpenseType,
   WebsiteIncomingPayment
 } from './types'
+import { formatBedNum } from './bed'
 
 // The website's ExpenseType enum is coarser than our category list, so we
 // bucket each desktop category into the closest existing website type.
@@ -19,7 +20,6 @@ const CATEGORY_TO_WEBSITE_TYPE: Record<ExpenseCategory, WebsiteExpenseType> = {
   'Gas bill': 'Utility Bills',
   'Electric bill': 'Utility Bills',
   'Internet bill': 'Utility Bills',
-  'Grocery-Uday': 'Grocery Bills',
   'Rice bags': 'Grocery Bills',
   Rent: 'Others',
   Chapathis: 'Grocery Bills',
@@ -57,7 +57,7 @@ export function expenseToWebsiteRecord(entry: DeskExpenseEntry): WebsiteExpense 
 export function incomeToWebsiteRecord(entry: DeskIncomeEntry): WebsiteIncomingPayment {
   if (entry.isAdvance) {
     return {
-      title: `${entry.paidBy} — Room ${entry.roomNum} / Bed ${entry.bedNum} Advance / Security Deposit`,
+      title: `${entry.paidBy} — Room ${entry.roomNum} / ${formatBedNum(entry.bedNum)} Advance / Security Deposit`,
       paymentType: 'Others',
       paymentDate: entry.date,
       payee: entry.paidTo,
@@ -71,12 +71,13 @@ export function incomeToWebsiteRecord(entry: DeskIncomeEntry): WebsiteIncomingPa
       balancePending: 0,
       notes: ['Advance / security deposit (returnable, not rent)', entry.remarks]
         .filter(Boolean)
-        .join(' — ')
+        .join(' — '),
+      active: true
     }
   }
 
   return {
-    title: `${entry.paidBy} — Room ${entry.roomNum} / Bed ${entry.bedNum} Rent (${entry.rentMonth})`,
+    title: `${entry.paidBy} — Room ${entry.roomNum} / ${formatBedNum(entry.bedNum)} Rent (${entry.rentMonth})`,
     paymentType: 'Hostel Resident Monthly',
     paymentDate: entry.date,
     payee: entry.paidTo,
@@ -88,6 +89,7 @@ export function incomeToWebsiteRecord(entry: DeskIncomeEntry): WebsiteIncomingPa
     bedNum: entry.bedNum,
     amount: entry.amount,
     balancePending: 0,
-    notes: [`Rent month: ${entry.rentMonth}`, entry.remarks].filter(Boolean).join(' — ')
+    notes: [`Rent month: ${entry.rentMonth}`, entry.remarks].filter(Boolean).join(' — '),
+    active: true
   }
 }

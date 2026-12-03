@@ -6,6 +6,7 @@ import { DeskIncomeEntry, PaymentMode, WebsiteResident, WebsiteRoom } from '../l
 import { getCurrentUserName } from '../lib/session'
 import { showToast } from '../lib/toast'
 import { writeWithOfflineFallback } from '../lib/offline'
+import { NOT_ASSIGNED_BED, TEMPORARY_BED } from '../lib/bed'
 
 function todayISODate(): string {
   const d = new Date()
@@ -97,11 +98,13 @@ export default function IncomeEntry(): React.JSX.Element {
         enteredAt: new Date().toISOString(),
         status: 'pending'
       }
-      const result = await writeWithOfflineFallback(addDoc(collection(db, 'deskIncomeEntries'), entry))
+      const result = await writeWithOfflineFallback(
+        addDoc(collection(db, 'deskIncomeEntries'), entry)
+      )
       showToast(
         result === 'synced'
           ? 'Income entry submitted for approval'
-          : 'Saved offline — will sync automatically once you\'re back online'
+          : "Saved offline — will sync automatically once you're back online"
       )
       resetForm()
     } catch (err) {
@@ -138,7 +141,14 @@ export default function IncomeEntry(): React.JSX.Element {
 
           <div className="form-field">
             <label>Room</label>
-            <select value={roomNum} onChange={(e) => { setRoomNum(e.target.value); setBedNum('') }} required>
+            <select
+              value={roomNum}
+              onChange={(e) => {
+                setRoomNum(e.target.value)
+                setBedNum('')
+              }}
+              required
+            >
               <option value="">Select room</option>
               {sortedRooms.map((r) => (
                 <option key={r.id} value={r.roomNum}>
@@ -157,6 +167,8 @@ export default function IncomeEntry(): React.JSX.Element {
               required
             >
               <option value="">Select bed</option>
+              <option value={NOT_ASSIGNED_BED}>Not assigned yet (booking)</option>
+              <option value={TEMPORARY_BED}>Temporary bed (overflow)</option>
               {bedOptions.map((b) => {
                 const occupant = residents.find(
                   (r) => r.roomNum === roomNum && String(r.bedNum) === String(b)
@@ -236,7 +248,9 @@ export default function IncomeEntry(): React.JSX.Element {
               }}
               required
             />
-            <span className="hint">Auto-filled from the resident registered at that bed, if any.</span>
+            <span className="hint">
+              Auto-filled from the resident registered at that bed, if any.
+            </span>
           </div>
 
           <div className="form-field full">

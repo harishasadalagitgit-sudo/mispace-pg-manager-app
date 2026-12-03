@@ -2,12 +2,20 @@ import { FormEvent, useMemo, useState } from 'react'
 import { addDoc, collection, doc, updateDoc } from 'firebase/firestore'
 import { db } from '../lib/firebase'
 import { useCollection } from '../hooks/useCollection'
-import { Booking, EditableBookingFields, WebsiteResident, WebsiteRoom } from '../lib/types'
-import { calculateResidentBalance } from '../lib/rentCalc'
+import {
+  Booking,
+  DeskIncomeEntry,
+  EditableBookingFields,
+  WebsiteIncomingPayment,
+  WebsiteResident,
+  WebsiteRoom
+} from '../lib/types'
+import { calculateOutstandingBalance, OCTOBER_TRANSITION_DATE } from '../lib/rentCalc'
 import { recalculateRoomOccupancy } from '../lib/occupancy'
 import { getCurrentUserName } from '../lib/session'
 import { showToast } from '../lib/toast'
 import { useAuth } from '../lib/auth'
+import { NOT_ASSIGNED_BED } from '../lib/bed'
 
 function todayISODate(): string {
   const d = new Date()
@@ -32,6 +40,8 @@ export default function Bookings(): React.JSX.Element {
   const { data: bookings, refetch: refetchBookings } = useCollection<Booking>('bookings')
   const { data: rooms } = useCollection<WebsiteRoom>('rooms')
   const { data: residents } = useCollection<WebsiteResident>('residents')
+  const { data: incomingPayments } = useCollection<WebsiteIncomingPayment>('incomingPayments')
+  const { data: deskIncomeEntries } = useCollection<DeskIncomeEntry>('deskIncomeEntries')
 
   const sortedRooms = useMemo(
     () => [...rooms].sort((a, b) => Number(a.roomNum) - Number(b.roomNum)),
@@ -48,6 +58,11 @@ export default function Bookings(): React.JSX.Element {
   const [convertBedNum, setConvertBedNum] = useState<number | null>(null)
   const [convertJoiningDate, setConvertJoiningDate] = useState('')
   const [converting, setConverting] = useState(false)
+  const [vacatingFormOpen, setVacatingFormOpen] = useState(false)
+  const [vacatingResidentId, setVacatingResidentId] = useState('')
+  const [vacatingDate, setVacatingDate] = useState('')
+  const [savingVacating, setSavingVacating] = useState(false)
+  const [showVacatingList, setShowVacatingList] = useState(false)
 
   const pendingBookings = useMemo(
     () =>
@@ -67,6 +82,22 @@ export default function Bookings(): React.JSX.Element {
         b.mobileNumber?.includes(q)
     )
   }, [pendingBookings, search])
+
+  const sortedResidents = useMemo(
+    () =>
+      [...residents].sort(
+        (a, b) => Number(a.roomNum) - Number(b.roomNum) || a.name.localeCompare(b.name)
+      ),
+    [residents]
+  )
+
+  const vacatingResidents = useMemo(
+    () =>
+      residents
+        .filter((r) => r.isVacating)
+        .sort((a, b) => (a.expectedVacateDate || '').localeCompare(b.expectedVacateDate || '')),
+    [residents]
+  )
 
   function vacantBedsFor(roomNum: string, excludeBookingId?: string): number[] {
     const room = sortedRooms.find((r) => r.roomNum === roomNum)
@@ -172,6 +203,50 @@ export default function Bookings(): React.JSX.Element {
     }
   }
 
+  function openVacatingForm(): void {
+    setVacatingResidentId('')
+    setVacatingDate('')
+    setVacatingFormOpen(true)
+  }
+
+  function closeVacatingForm(): void {
+    setVacatingFormOpen(false)
+    setVacatingResidentId('')
+    setVacatingDate('')
+  }
+
+  async function handleVacatingSubmit(e: FormEvent): Promise<void> {
+    e.preventDefault()
+    if (!vacatingResidentId || !vacatingDate) {
+      showToast('Select a resident and expected vacate date', 'error')
+      return
+    }
+    setSavingVacating(true)
+    try {
+      await updateDoc(doc(db, 'residents', vacatingResidentId), {
+        isVacating: true,
+        expectedVacateDate: vacatingDate
+      })
+      showToast('Added to vacating list')
+      closeVacatingForm()
+    } catch (err) {
+      console.error(err)
+      showToast('Failed to add: ' + (err as Error).message, 'error')
+    } finally {
+      setSavingVacating(false)
+    }
+  }
+
+  async function handleCancelVacating(resident: WebsiteResident & { id: string }): Promise<void> {
+    try {
+      await updateDoc(doc(db, 'residents', resident.id), { isVacating: false })
+      showToast(`${resident.name} removed from the vacating list`)
+    } catch (err) {
+      console.error(err)
+      showToast('Failed to update: ' + (err as Error).message, 'error')
+    }
+  }
+
   function openConvert(booking: Booking): void {
     setConvertingId(booking.id)
     setConvertRoomNum(booking.roomNum || '')
@@ -209,7 +284,10 @@ export default function Bookings(): React.JSX.Element {
         (r) => r.roomNum === convertRoomNum && r.bedNum === convertBedNum
       )
       if (bedTaken) {
-        showToast(`Bed ${convertBedNum} in Room ${convertRoomNum} is already taken by ${bedTaken.name}`, 'error')
+        showToast(
+          `Bed ${convertBedNum} in Room ${convertRoomNum} is already taken by ${bedTaken.name}`,
+          'error'
+        )
         return
       }
     }
@@ -217,7 +295,50 @@ export default function Bookings(): React.JSX.Element {
     setConverting(true)
     try {
       const joiningDate = convertJoiningDate || todayISODate()
-      const balanceAmount = calculateResidentBalance(booking.rentAmount || 0, joiningDate, 0)
+
+      // Income collected while this person was still a booking (bed not
+      // decided yet) was logged against this room with the "Not assigned
+      // yet" bed sentinel. Now that a real bed is assigned, find those
+      // entries so we can (a) fold what they already paid into the
+      // resident's starting balance and (b) reassign them to the real
+      // room/bed so future balance recalculation matches correctly.
+      const bookedRoomNum = booking.roomNum || convertRoomNum
+      const matchedPayments: typeof incomingPayments = []
+      const matchedDeskEntries: typeof deskIncomeEntries = []
+      if (convertBedNum) {
+        matchedPayments.push(
+          ...incomingPayments.filter(
+            (p) =>
+              p.roomNum === bookedRoomNum &&
+              p.bedNum === NOT_ASSIGNED_BED &&
+              p.residentName === booking.name
+          )
+        )
+        matchedDeskEntries.push(
+          ...deskIncomeEntries.filter(
+            (e) =>
+              e.roomNum === bookedRoomNum &&
+              e.bedNum === NOT_ASSIGNED_BED &&
+              e.paidBy === booking.name
+          )
+        )
+      }
+      const matchedRentPayments = matchedPayments.filter(
+        (p) => p.paymentType === 'Hostel Resident Monthly'
+      )
+      const priorPaidLifetime = matchedRentPayments.reduce((sum, p) => sum + (p.amount || 0), 0)
+      const priorPaidSinceOctober = matchedRentPayments
+        .filter((p) => (p.paymentDate || '') >= OCTOBER_TRANSITION_DATE)
+        .reduce((sum, p) => sum + (p.amount || 0), 0)
+
+      // Brand-new resident — no pre-October history, so their snapshot starts at 0.
+      const balanceAmount = calculateOutstandingBalance(
+        booking.rentAmount || 0,
+        joiningDate,
+        0,
+        priorPaidLifetime,
+        priorPaidSinceOctober
+      )
       await addDoc(collection(db, 'residents'), {
         name: booking.name,
         mobileNumber: booking.mobileNumber,
@@ -227,6 +348,7 @@ export default function Bookings(): React.JSX.Element {
         dob: '2000-01-01',
         joiningDate,
         balanceAmount,
+        preOctoberOutstandingBalance: 0,
         rentAmount: booking.rentAmount || 0,
         securityDeposit: booking.advanceAmount || 0,
         permanentAddress: '',
@@ -235,9 +357,30 @@ export default function Bookings(): React.JSX.Element {
         emergencyContact: '',
         specialNotes: booking.notes || ''
       })
+      await Promise.all([
+        ...matchedPayments.map((p) =>
+          updateDoc(doc(db, 'incomingPayments', p.id), {
+            roomNum: convertRoomNum,
+            bedNum: convertBedNum
+          })
+        ),
+        ...matchedDeskEntries.map((e) =>
+          updateDoc(doc(db, 'deskIncomeEntries', e.id), {
+            roomNum: convertRoomNum,
+            bedNum: convertBedNum
+          })
+        )
+      ])
       await updateDoc(doc(db, 'bookings', booking.id), { status: 'moved-in' })
       await recalculateRoomOccupancy(convertRoomNum)
-      showToast(`${booking.name} moved in to Room ${convertRoomNum}${convertBedNum ? ` / Bed ${convertBedNum}` : ''}`)
+      showToast(
+        `${booking.name} moved in to Room ${convertRoomNum}${convertBedNum ? ` / Bed ${convertBedNum}` : ''}` +
+          (matchedPayments.length || matchedDeskEntries.length
+            ? ` — ${matchedPayments.length + matchedDeskEntries.length} prior income entr${
+                matchedPayments.length + matchedDeskEntries.length === 1 ? 'y' : 'ies'
+              } reassigned`
+            : '')
+      )
       closeConvert()
     } catch (err) {
       console.error(err)
@@ -249,7 +392,9 @@ export default function Bookings(): React.JSX.Element {
 
   const convertingBooking = pendingBookings.find((b) => b.id === convertingId)
   const convertTargetRoom = sortedRooms.find((r) => r.roomNum === convertRoomNum)
-  const convertVacantBeds = convertingBooking ? vacantBedsFor(convertRoomNum, convertingBooking.id) : []
+  const convertVacantBeds = convertingBooking
+    ? vacantBedsFor(convertRoomNum, convertingBooking.id)
+    : []
 
   return (
     <>
@@ -273,6 +418,15 @@ export default function Bookings(): React.JSX.Element {
         <button className="btn btn-primary" onClick={openAdd}>
           + Add booking
         </button>
+        <button className="btn btn-secondary" onClick={openVacatingForm}>
+          + Add vacating member
+        </button>
+        <button
+          className="btn btn-secondary"
+          onClick={() => setShowVacatingList(!showVacatingList)}
+        >
+          {showVacatingList ? 'Hide vacating list' : 'Show vacating list'}
+        </button>
       </div>
 
       {isOpen && (
@@ -283,7 +437,11 @@ export default function Bookings(): React.JSX.Element {
           <div className="form-grid">
             <div className="form-field">
               <label>Name</label>
-              <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
+              <input
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                required
+              />
             </div>
             <div className="form-field">
               <label>Mobile number</label>
@@ -312,7 +470,9 @@ export default function Bookings(): React.JSX.Element {
               <label>Bed (optional)</label>
               <select
                 value={form.bedNum ?? ''}
-                onChange={(e) => setForm({ ...form, bedNum: e.target.value ? Number(e.target.value) : null })}
+                onChange={(e) =>
+                  setForm({ ...form, bedNum: e.target.value ? Number(e.target.value) : null })
+                }
                 disabled={!formRoom}
               >
                 <option value="">Not decided yet</option>
@@ -352,7 +512,11 @@ export default function Bookings(): React.JSX.Element {
 
             <div className="form-field full">
               <label>Notes</label>
-              <textarea rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
+              <textarea
+                rows={2}
+                value={form.notes}
+                onChange={(e) => setForm({ ...form, notes: e.target.value })}
+              />
             </div>
           </div>
           <div className="form-actions">
@@ -427,6 +591,97 @@ export default function Bookings(): React.JSX.Element {
             </button>
           </div>
         </form>
+      )}
+
+      {vacatingFormOpen && (
+        <form
+          className="card"
+          onSubmit={handleVacatingSubmit}
+          style={{ borderColor: 'var(--primary)' }}
+        >
+          <div className="page-header" style={{ marginBottom: 12 }}>
+            <h1 style={{ fontSize: 16 }}>Add vacating member</h1>
+          </div>
+          <div className="form-grid">
+            <div className="form-field">
+              <label>Resident</label>
+              <select
+                value={vacatingResidentId}
+                onChange={(e) => setVacatingResidentId(e.target.value)}
+                required
+              >
+                <option value="">Select resident</option>
+                {sortedResidents.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} — Room {r.roomNum}
+                    {r.bedNum ? ` / Bed ${r.bedNum}` : ''}
+                    {r.isVacating ? ' (already vacating)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="form-field">
+              <label>Expected vacate date</label>
+              <input
+                type="date"
+                value={vacatingDate}
+                onChange={(e) => setVacatingDate(e.target.value)}
+                required
+              />
+            </div>
+          </div>
+          <div className="form-actions">
+            <button type="submit" className="btn btn-primary" disabled={savingVacating}>
+              {savingVacating ? 'Saving…' : 'Add to vacating list'}
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={closeVacatingForm}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
+      {showVacatingList && (
+        <div className="card table-scroll" style={{ borderColor: 'var(--primary)' }}>
+          <div className="page-header" style={{ marginBottom: 12 }}>
+            <h1 style={{ fontSize: 16 }}>Vacating</h1>
+          </div>
+          {vacatingResidents.length === 0 ? (
+            <div className="empty-state">No residents marked as vacating.</div>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Room</th>
+                  <th>Bed</th>
+                  <th>Expected vacate date</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {vacatingResidents.map((r) => (
+                  <tr key={r.id}>
+                    <td>{r.name}</td>
+                    <td>{r.roomNum || '—'}</td>
+                    <td>{r.bedNum ?? '—'}</td>
+                    <td style={{ color: 'var(--primary)', fontWeight: 700 }}>
+                      {r.expectedVacateDate || '—'}
+                    </td>
+                    <td>
+                      <button
+                        className="btn btn-danger btn-sm"
+                        onClick={() => handleCancelVacating(r)}
+                      >
+                        Remove
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
       )}
 
       <div className="card table-scroll">
